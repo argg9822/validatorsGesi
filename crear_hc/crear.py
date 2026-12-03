@@ -393,25 +393,52 @@ class GesiApp(ctk.CTkFrame):
             except (TimeoutException, StaleElementReferenceException,
                     ElementClickInterceptedException) as e:
                 last_exc = e
-                # Si algo tapó el clic, puede ser la ventana opcional
+                # Si algo tapó el clic, es la ventana SweetAlert: se espera
+                # a que se vaya (cerrándola si tiene botón) y se reintenta.
                 if isinstance(e, ElementClickInterceptedException):
-                    self.cerrar_modal_si_hay()
-                time.sleep(0.3)
+                    self.esperar_sin_modal()
+                else:
+                    time.sleep(0.3)
         raise last_exc
 
-    MODAL_OPCIONAL = '/html/body/div[2]/div/div[6]/button[1]'
+    # La ventana emergente de la página es un SweetAlert2. Se busca por su
+    # clase (no por posición en la página), así funciona aunque cambie el HTML.
+    SWAL_CONTAINER = '.swal2-container'
+    SWAL_CONFIRM   = '.swal2-container .swal2-confirm'
+
+    # Una sola llamada al navegador: ¿hay SweetAlert visible? Si tiene botón
+    # de confirmar visible, lo pulsa. Devuelve 'none', 'clicked' o 'visible'.
+    _JS_SWAL = """
+        const c = document.querySelector(arguments[0]);
+        if (!c) return 'none';
+        const st = getComputedStyle(c);
+        if (st.display === 'none' || st.visibility === 'hidden') return 'none';
+        const b = document.querySelector(arguments[1]);
+        if (b && b.offsetParent !== null) { b.click(); return 'clicked'; }
+        return 'visible';
+    """
 
     def cerrar_modal_si_hay(self):
-        """Revisión instantánea (0 s de espera): si la ventana emergente
-        opcional está visible la cierra; si no está, no pierde tiempo."""
+        """Revisión instantánea (0 s de espera): si hay una ventana SweetAlert
+        la cierra; si no hay, no pierde tiempo. Devuelve True si había."""
         try:
-            for btn in self.driver.find_elements(By.XPATH, self.MODAL_OPCIONAL):
-                if btn.is_displayed():
-                    btn.click()
-                    self.log("   ↳ ventana emergente cerrada")
-                    return True
+            estado = self.driver.execute_script(
+                self._JS_SWAL, self.SWAL_CONTAINER, self.SWAL_CONFIRM)
         except Exception:
-            pass
+            return False
+        if estado == 'clicked':
+            self.log("   ↳ ventana emergente cerrada")
+        return estado != 'none'
+
+    def esperar_sin_modal(self, timeout=15):
+        """Espera a que no haya ninguna ventana SweetAlert en pantalla.
+        Si no hay ninguna, vuelve al instante. Si la hay, la cierra (si tiene
+        botón) o espera a que se cierre sola (las de tiempo / animación)."""
+        fin = time.time() + timeout
+        while time.time() < fin:
+            if not self.cerrar_modal_si_hay():
+                return True
+            time.sleep(self.POLL)
         return False
 
     def start_thread(self):
@@ -518,19 +545,18 @@ class GesiApp(ctk.CTkFrame):
                          fila[4].value, fila[5].value]
                 self.log(f"Fila {i}/{total_filas}: Ficha {ficha_val}")
                 t0 = time.time()
-                self.cerrar_modal_si_hay()   # instantáneo si no hay ventana
+                self.esperar_sin_modal()   # instantáneo si no hay ventana
                 try:
                     self.DatosCrearSi(datos)
                 except ElementClickInterceptedException:
-                    # La ventana opcional apareció tarde y tapó el formulario:
-                    # se cierra y se vuelve a llenar la fila desde cero.
-                    if not self.cerrar_modal_si_hay():
-                        raise
+                    # Una ventana SweetAlert apareció y tapó el formulario:
+                    # se espera a que se vaya y se vuelve a llenar la fila.
+                    self.esperar_sin_modal()
                     self.DatosCrearSi(datos)
-                # La confirmación de guardado ya NO es obligatoria (la página
-                # la quitó). Se revisa al instante y, si aparece tarde y tapa
-                # el botón de la tabla, wait_and_click la cierra y reintenta.
-                self.cerrar_modal_si_hay()
+                # Tras guardar puede salir (o no) una ventana SweetAlert.
+                # Si no hay, sigue al instante; si hay, la cierra o espera a
+                # que desaparezca antes de pulsar "Nuevo".
+                self.esperar_sin_modal()
                 self.wait_and_click(By.XPATH,
                     '/html/body/div/div/main/div/div/div/div[1]/div/div/table/tbody/tr/td[5]/input')
                 self.log(f"   ↳ guardada en {time.time() - t0:.1f} s")
