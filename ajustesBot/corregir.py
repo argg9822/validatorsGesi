@@ -9,6 +9,13 @@ from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
+try:
+    import gesi_login
+except ImportError:  # ejecutado directo (python crear_hc/crear.py)
+    import os as _os, sys as _sys
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+    import gesi_login
+
 
 def crear_driver_chrome(options):
     """Crea el driver de Chrome usando Selenium Manager (detecta la version
@@ -179,21 +186,19 @@ class GesiApp(ctk.CTkToplevel):
             options = webdriver.ChromeOptions()
             options.add_argument('--start-maximized')
             self.driver = crear_driver_chrome(options)
-            self.driver.get("https://gesiapps.saludcapital.gov.co/GESI_sistemas/login")
-            
             self.log("🔑 Enviando credenciales...")
-            self.wait_for_element(By.ID, 'usuario').send_keys(self.user_var.get())
-            self.wait_for_element(By.ID, 'password').send_keys(self.pass_var.get())
-            
-            codigo = self.wait_for_element(By.ID, 'tokenAcceso').get_attribute('value')
-            self.wait_for_element(By.ID, 'valorCodigoSeguridad').send_keys(codigo)
-            
-            self.log("⌛ Esperando resolución de CAPTCHA...")
+            gesi_login.abrir_y_llenar(
+                self.driver, self.user_var.get(), self.pass_var.get())
+
+            self.log("⌛ Escribe en Chrome el código de la imagen y pulsa "
+                     "'Confirmar Captcha' (o 'Ingresar al Sistema')...")
             self.btn_captcha.configure(state="normal")
-            self.captcha_listo.wait()
-            self.captcha_listo.clear()
+            gesi_login.esperar_codigo(self.driver, self.captcha_listo)
             self.btn_captcha.configure(state="disabled")
-            
+            gesi_login.enviar_y_verificar(self.driver)
+            gesi_login.seleccionar_aplicacion(self.driver, self.log)
+            self.log("✅ Sesión iniciada.")
+
             self.next_step()
             
         except Exception as e:
@@ -204,8 +209,7 @@ class GesiApp(ctk.CTkToplevel):
     def next_step(self):
         try:
             self.log("🚀 Iniciando navegación al módulo...")
-            self.wait_for_element(By.XPATH, '/html/body/section/div/div/form/div/div/div[7]/div/div/button').click() 
-            time.sleep(3)
+            # (El clic en el botón del login viejo ya no va: lo hace gesi_login.)
             self.wait_for_element(By.XPATH, '/html/body/div/div/nav/div/div[4]/ul/li[6]').click() # Entorno GESI
             time.sleep(1)
             self.wait_for_element(By.XPATH, '/html/body/div/div/nav/div/div[4]/ul/li[6]/div/ul/form[15]/li/a').click() #base de entrono

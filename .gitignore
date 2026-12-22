@@ -62,3 +62,7 @@ extracted/
 .gmail_calidad
 output/correo_calidad/
 output/calidad/
+
+# HTML guardados de GESI para depurar (pueden tener datos personales)
+crear_hc/login.html
+crear_hc/seleccion.html

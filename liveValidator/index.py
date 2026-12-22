@@ -8,6 +8,13 @@ from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
+try:
+    import gesi_login
+except ImportError:  # ejecutado directo (python crear_hc/crear.py)
+    import os as _os, sys as _sys
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+    import gesi_login
+
 
 def crear_driver_chrome(options):
     """Crea el driver de Chrome usando Selenium Manager (detecta la version
@@ -503,35 +510,20 @@ class OPENUI(ctk.CTkFrame):
             options.add_argument('--start-maximized')
             self.driver = crear_driver_chrome(options)
 
-            self.driver.get("https://gesiapps.saludcapital.gov.co/GESI_sistemas/login")
-            time.sleep(2)
-
-            try:
-                self.wait_for_element(By.XPATH,
-                    '/html/body/div/div[2]/button[3]').click()
-                time.sleep(1)
-                self.wait_for_element(By.XPATH,
-                    '/html/body/div/div[3]/p[2]/a').click()
-                time.sleep(3)
-            except:
-                self.log("Omitiendo bypass de seguridad inicial.")
-
             self.log("Enviando credenciales de usuario...")
-            self.wait_for_element(By.ID, 'usuario').send_keys(self.user_var.get())
-            self.wait_for_element(By.ID, 'password').send_keys(self.pass_var.get())
+            gesi_login.abrir_y_llenar(
+                self.driver, self.user_var.get(), self.pass_var.get())
 
-            codigo = self.wait_for_element(
-                By.ID, 'tokenAcceso').get_attribute('value')
-            self.wait_for_element(
-                By.ID, 'valorCodigoSeguridad').send_keys(codigo)
-
-            self.log("⚠️ POR FAVOR, RESUELVE EL CAPTCHA Y PRESIONA 'Confirmar Captcha'.")
+            self.log("⚠️ ESCRIBE EN CHROME EL CÓDIGO DE LA IMAGEN Y PRESIONA "
+                     "'Confirmar Captcha' (o 'Ingresar al Sistema').")
             self.btn_captcha.configure(state="normal",
                                         fg_color=C["btn"], text_color="white")
-            self.captcha_listo.wait()
-            self.captcha_listo.clear()
+            gesi_login.esperar_codigo(self.driver, self.captcha_listo)
             self.btn_captcha.configure(state="disabled",
                                         fg_color=C["btn2"], text_color=C["text2"])
+            gesi_login.enviar_y_verificar(self.driver)
+            gesi_login.seleccionar_aplicacion(self.driver, self.log)
+            self.log("Sesión iniciada.")
             self.next_step()
 
         except Exception as e:
@@ -539,8 +531,8 @@ class OPENUI(ctk.CTkFrame):
             self.after(0, self._reset_botones)
 
     def next_step(self):
-        self.wait_for_element(By.XPATH,
-            '/html/body/section/div/div/form/div/div/div[7]/div/div/button').click()
+        # El inicio de sesión (antes: clic en el botón del login viejo) ya lo
+        # hizo gesi_login.enviar_y_verificar.
         try:
             from liveValidator.main import ejecutarValidacion
             ejecutarValidacion(self)

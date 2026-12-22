@@ -8,6 +8,13 @@ from selenium import webdriver
 from selenium.webdriver.chrome.service import Service
 from webdriver_manager.chrome import ChromeDriverManager
 
+try:
+    import gesi_login
+except ImportError:  # ejecutado directo (python crear_hc/crear.py)
+    import os as _os, sys as _sys
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+    import gesi_login
+
 
 def crear_driver_chrome(options):
     """Crea el driver de Chrome usando Selenium Manager (detecta la version
@@ -406,29 +413,44 @@ class GesiApp(ctk.CTkFrame):
     SWAL_CONTAINER = '.swal2-container'
     SWAL_CONFIRM   = '.swal2-container .swal2-confirm'
 
-    # Una sola llamada al navegador: ¿hay SweetAlert visible? Si tiene botón
-    # de confirmar visible, lo pulsa. Devuelve 'none', 'clicked' o 'visible'.
+    # Una sola llamada al navegador. Devuelve:
+    #   'none'     -> no hay ventana (o es un aviso pequeño que no tapa nada)
+    #   'clicked'  -> había ventana y se pulsó su botón OK
+    #   'closed'   -> había ventana sin botón y se cerró con Swal.close()
+    #   'closing'  -> la ventana ya se está cerrando (animación de salida)
+    #   'loading'  -> la ventana está cargando (spinner): hay que esperar
     _JS_SWAL = """
         const c = document.querySelector(arguments[0]);
         if (!c) return 'none';
         const st = getComputedStyle(c);
         if (st.display === 'none' || st.visibility === 'hidden') return 'none';
-        const b = document.querySelector(arguments[1]);
-        if (b && b.offsetParent !== null) { b.click(); return 'clicked'; }
-        return 'visible';
+        // Los "toast" (avisos pequeños en una esquina) no tapan la página
+        if (c.querySelector('.swal2-toast')) return 'none';
+        if (c.classList.contains('swal2-backdrop-hide')) return 'closing';
+        const S = window.Swal || window.swal || window.Sweetalert2;
+        if (c.querySelector('.swal2-loading') ||
+            (S && typeof S.isLoading === 'function' && S.isLoading())) return 'loading';
+        // Cualquier botón visible: primero OK/Confirmar, si no, el que haya
+        const btns = [...c.querySelectorAll(
+                '.swal2-confirm, .swal2-actions button, .swal2-close')]
+            .filter(b => b.offsetParent !== null && !b.disabled);
+        if (btns.length) { btns[0].click(); return 'clicked'; }
+        // Sin botón visible (p. ej. aviso con temporizador): cerrarlo ya
+        if (S && typeof S.close === 'function') { S.close(); return 'closed'; }
+        return 'closing';
     """
 
     def cerrar_modal_si_hay(self):
         """Revisión instantánea (0 s de espera): si hay una ventana SweetAlert
-        la cierra; si no hay, no pierde tiempo. Devuelve True si había."""
+        la cierra; si no hay, no pierde tiempo. Devuelve el estado."""
         try:
             estado = self.driver.execute_script(
                 self._JS_SWAL, self.SWAL_CONTAINER, self.SWAL_CONFIRM)
         except Exception:
-            return False
-        if estado == 'clicked':
+            return 'none'
+        if estado in ('clicked', 'closed'):
             self.log("   ↳ ventana emergente cerrada")
-        return estado != 'none'
+        return estado
 
     def esperar_sin_modal(self, timeout=15):
         """Espera a que no haya ninguna ventana SweetAlert en pantalla.
@@ -436,9 +458,12 @@ class GesiApp(ctk.CTkFrame):
         botón) o espera a que se cierre sola (las de tiempo / animación)."""
         fin = time.time() + timeout
         while time.time() < fin:
-            if not self.cerrar_modal_si_hay():
+            if self.cerrar_modal_si_hay() == 'none':
                 return True
+            # 'clicked'/'closed'/'closing': la animación de cierre dura
+            # ~0.1-0.3 s. 'loading': la página sigue procesando.
             time.sleep(self.POLL)
+        self.log("   ⚠ la ventana emergente no se cerró a tiempo; se continúa")
         return False
 
     def start_thread(self):
@@ -462,37 +487,23 @@ class GesiApp(ctk.CTkFrame):
             options.page_load_strategy = 'eager'
             self.driver = crear_driver_chrome(options)
 
-            self.driver.get("https://gesiapps.saludcapital.gov.co/GESI_sistemas/login")
-            time.sleep(2)
-
-            try:
-                self.wait_for_element(By.XPATH,
-                    '/html/body/div/div[2]/button[3]', 5).click()
-                time.sleep(1)
-                self.wait_for_element(By.XPATH,
-                    '/html/body/div/div[3]/p[2]/a', 5).click()
-                time.sleep(2)
-            except:
-                self.log("Bypass de seguridad no requerido.")
-
             self.log("Inyectando credenciales...")
-            self.wait_for_element(By.ID, 'usuario').send_keys(self.user_var.get())
-            self.wait_for_element(By.ID, 'password').send_keys(self.pass_var.get())
-            codigo = self.wait_for_element(
-                By.ID, 'tokenAcceso').get_attribute('value')
-            self.wait_for_element(
-                By.ID, 'valorCodigoSeguridad').send_keys(codigo)
+            gesi_login.abrir_y_llenar(
+                self.driver, self.user_var.get(), self.pass_var.get())
 
-            self.log("⚠  Resuelve el Captcha y pulsa 'Confirmar Captcha'")
-            self._set_status("Esperando Captcha", "accent")
+            self.log("⚠  Escribe en Chrome el código de la imagen y pulsa "
+                     "'Confirmar Captcha' (o 'Ingresar al Sistema')")
+            self._set_status("Esperando código", "accent")
             self.btn_captcha.configure(state="normal",
                                         fg_color=C["btn"],
                                         text_color="white")
-            self.captcha_listo.wait()
-            self.captcha_listo.clear()
+            gesi_login.esperar_codigo(self.driver, self.captcha_listo)
             self.btn_captcha.configure(state="disabled",
                                         fg_color=C["btn2"],
                                         text_color=C["text2"])
+            gesi_login.enviar_y_verificar(self.driver)
+            gesi_login.seleccionar_aplicacion(self.driver, self.log)
+            self.log("Sesión iniciada.", True)
             self.next_step()
 
         except Exception as e:
@@ -505,14 +516,13 @@ class GesiApp(ctk.CTkFrame):
             self.log("Navegando al módulo de Historias Clínicas...")
             # En vez de pausas fijas (time.sleep), se espera a que cada
             # elemento esté listo para clic: avanza apenas la página responde.
-            self.wait_and_click(By.XPATH,
-                '/html/body/section/div/div/form/div/div/div[7]/div/div/button')
+            # (El clic en el botón de ingresar del login viejo ya no va aquí:
+            # el inicio de sesión lo hace gesi_login.)
             self.wait_and_click(By.XPATH,
                 '/html/body/div/div/nav/div/div[4]/ul/li[7]', timeout=30)
             self.wait_and_click(By.XPATH,
                 '/html/body/div/div/nav/div/div[4]/ul/li[7]/div/ul/li[1]/a')
-            self.wait_and_click(By.XPATH,
-                '/html/body/div/div/main/div/div/div/div[1]/div/div/table/tbody/tr/td[7]/input', timeout=30)
+            self.wait_and_click(By.XPATH, self.BOTON_NUEVO, timeout=30)
 
             # Modal opcional: revisión instantánea, sin esperar
             self.cerrar_modal_si_hay()
@@ -557,8 +567,7 @@ class GesiApp(ctk.CTkFrame):
                 # Si no hay, sigue al instante; si hay, la cierra o espera a
                 # que desaparezca antes de pulsar "Nuevo".
                 self.esperar_sin_modal()
-                self.wait_and_click(By.XPATH,
-                    '/html/body/div/div/main/div/div/div/div[1]/div/div/table/tbody/tr/td[5]/input')
+                self.wait_and_click(By.XPATH, self.BOTON_NUEVO)
                 self.log(f"   ↳ guardada en {time.time() - t0:.1f} s")
                 self.update_metrics(i, total_filas)
 
@@ -571,9 +580,63 @@ class GesiApp(ctk.CTkFrame):
         finally:
             self.btn_action.configure(state="normal")
 
+    # Botón "Nuevo" del módulo (cambió en dic-2026). Se usa la ruta que dio
+    # la página y, de respaldo, cualquier botón de formulario que diga "Nuevo".
+    BOTON_NUEVO = ('/html/body/div/div/main/div[1]/div/div/div[1]/div/div/div/div[2]/form/button'
+                   " | //main//form//button[contains(normalize-space(.), 'Nuevo')]"
+                   " | //main//form//input[@type='submit' and @value='Nuevo']")
+    # Botón de guardar del formulario (antes: div[12]/div/center/input)
+    BOTON_GUARDAR = ("//form[@name='formularioNuevoFormato']//button[@type='submit']"
+                     " | //form[@name='formularioNuevoFormato']//input[@type='submit']")
+
+    # Elige una opción de un <select> de forma tolerante (una sola llamada):
+    #  - compara el texto sin importar espacios, saltos de línea ni mayúsculas
+    #    ("1 |⏎ Hogar |⏎ Caracterizacion..." == "1 | Hogar | Caracterizacion...")
+    #  - acepta también el value ("1617"), el número inicial ("1" -> "1 |...")
+    #    o el texto sin el número ("Hogar" -> "1 -Hogar")
+    #  - dispara "change" para que la página reaccione (p. ej. Espacio_fic
+    #    filtra las bases con configurarBasesPorEspacio()).
+    _JS_SELECT = r"""
+        const sel = document.getElementById(arguments[0]);
+        if (!sel) return false;
+        const raw = String(arguments[1]).trim();
+        const n = t => String(t).replace(/\s+/g, ' ').trim().toLowerCase();
+        const w = n(raw), sinNum = t => n(t).replace(/^\d+\s*[-|]\s*/, '');
+        const ops = [...sel.options];
+        const o = ops.find(o => n(o.text) === w)
+               || ops.find(o => o.value === raw)
+               || ops.find(o => n(o.text).startsWith(w + ' |') ||
+                                n(o.text).startsWith(w + ' -') ||
+                                n(o.text).startsWith(w + '-'))
+               || ops.find(o => sinNum(o.text) === w);
+        if (!o) return false;
+        sel.value = o.value;
+        sel.dispatchEvent(new Event('change', {bubbles: true}));
+        return true;
+    """
+
+    @staticmethod
+    def _txt(v):
+        """Valor de Excel a texto: 1617.0 -> '1617', None -> ''."""
+        if v is None:
+            return ''
+        if isinstance(v, float) and v.is_integer():
+            v = int(v)
+        return str(v).strip()
+
+    def seleccionar(self, select_id, valor, timeout=10):
+        """Selecciona `valor` en el <select> `select_id`, esperando (cada
+        0.1 s) a que la opción exista. Si no aparece, error claro."""
+        valor = self._txt(valor)
+        try:
+            WebDriverWait(self.driver, timeout, poll_frequency=self.POLL).until(
+                lambda d: d.execute_script(self._JS_SELECT, select_id, valor))
+        except TimeoutException:
+            raise RuntimeError(
+                f"No existe la opción '{valor}' en la lista '{select_id}'")
+
     def DatosCrearSi(self, Datos):
-        Select(self.wait_for_element(
-            By.ID, 'Digitado')).select_by_visible_text('Si')
+        self.seleccionar('Digitado', 'Si')
         for field in ['Fecha_entrega_tecnologo',
                       'Fecha_actualizacion',
                       'Fecha_entrega_digitacion']:
@@ -582,8 +645,7 @@ class GesiApp(ctk.CTkFrame):
         el = self.wait_for_element(By.ID, 'Nro_actualizacion')
         el.clear(); el.send_keys('1')
         self.llenar(Datos)
-        self.wait_for_element(By.XPATH,
-            '/html/body/div/div/main/div/div/div/div[2]/form/div[12]/div/center/input').click()
+        self.wait_and_click(By.XPATH, self.BOTON_GUARDAR)
 
     def llenar(self, Datos):
         e = self.wait_for_element(By.ID, 'Ficha_fic')
@@ -596,21 +658,12 @@ class GesiApp(ctk.CTkFrame):
             el = self.wait_for_element(By.ID, field)
             el.clear(); el.send_keys(Datos[1])
 
-        Select(self.wait_for_element(
-            By.ID, 'Id_perfil')).select_by_visible_text(str(Datos[5]))
+        self.seleccionar('Id_perfil', Datos[5])
 
-        for attempt in range(10):
-            try:
-                esp = Select(self.wait_for_element(By.ID, 'Espacio_fic'))
-                esp.select_by_visible_text('1 -Hogar')
-                self.wait_option_available('Espacio_fic', str(Datos[3]))
-                esp.select_by_visible_text(str(Datos[3]))
-                break
-            except Exception:
-                time.sleep(0.3)
-
-        Select(self.wait_for_element(
-            By.ID, 'Id_Base')).select_by_visible_text(str(Datos[4]))
+        # Primero el espacio: al cambiarlo, la página filtra las bases.
+        self.seleccionar('Espacio_fic', Datos[3])
+        # Luego la base; seleccionar() espera a que la opción esté disponible.
+        self.seleccionar('Id_Base', Datos[4])
 
 
 if __name__ == "__main__":
