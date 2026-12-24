@@ -580,11 +580,12 @@ class GesiApp(ctk.CTkFrame):
         finally:
             self.btn_action.configure(state="normal")
 
-    # Botón "Nuevo" del módulo (cambió en dic-2026). Se usa la ruta que dio
-    # la página y, de respaldo, cualquier botón de formulario que diga "Nuevo".
-    BOTON_NUEVO = ('/html/body/div/div/main/div[1]/div/div/div[1]/div/div/div/div[2]/form/button'
-                   " | //main//form//button[contains(normalize-space(.), 'Nuevo')]"
-                   " | //main//form//input[@type='submit' and @value='Nuevo']")
+    # Botón "Nuevo" del módulo (cambió en dic-2026). Se busca SOLO por su
+    # texto: la ruta absoluta (.../form/button) después de guardar apunta al
+    # botón "Regresar", así que nunca se usa una ruta por posición.
+    BOTON_NUEVO = ("//button[contains(normalize-space(.), 'Nuevo')"
+                   " and not(contains(normalize-space(.), 'Regresar'))]"
+                   " | //input[(@type='submit' or @type='button') and contains(@value, 'Nuevo')]")
     # Botón de guardar del formulario (antes: div[12]/div/center/input)
     BOTON_GUARDAR = ("//form[@name='formularioNuevoFormato']//button[@type='submit']"
                      " | //form[@name='formularioNuevoFormato']//input[@type='submit']")
